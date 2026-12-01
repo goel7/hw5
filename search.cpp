@@ -1,62 +1,110 @@
-/*
- * STUDENT CODE - EDIT THIS FILE
- */
-
 #include "search.h"
 
 #include <algorithm>
 
-Search::Search(Mothership &mothership)
-    : mothership(mothership)
-// , robotSelector(mothership, seafloorSurvey) /* EXAMPLE
+namespace
 {
+  constexpr long long DEBRIS_WEIGHT = 5'000;
+  constexpr long long STAY_BONUS = 20'000;
+}
+
+Search::Search(Mothership &mothership)
+    : mothership(mothership),
+      seafloorSurvey(mothership.getRobotCount()),
+      robotCount(mothership.getRobotCount()),
+      lastSegment(robotCount, TETHER_LENGTH),
+      scores(robotCount, 0)
+{
+  for (const Location &abyss : mothership.getAbysses())
+  {
+    lastSegment[abyss.robot] = std::min(TETHER_LENGTH, abyss.segment - 1);
+  }
+}
+
+bool Search::isDone(int robot) const
+{
+  return mothership.getRobotPosition(robot) >= lastSegment[robot];
+}
+
+long long Search::computeScore(int robot) const
+{
+  int position = mothership.getRobotPosition(robot);
+  int signal = seafloorSurvey.getSignalStrength(Location{robot, position});
+  return DEBRIS_WEIGHT * signal - position;
+}
+
+void Search::addToRanking(int robot)
+{
+  if (isDone(robot))
+  {
+    return;
+  }
+  scores[robot] = computeScore(robot);
+  ranking.insert({scores[robot], robot});
+}
+
+void Search::removeFromRanking(int robot)
+{
+  ranking.erase({scores[robot], robot});
+}
+
+void Search::updateRanking(int robot)
+{
+  if (robot == mothership.getActiveRobot())
+  {
+    return;
+  }
+  removeFromRanking(robot);
+  addToRanking(robot);
 }
 
 SearchResult Search::findShipwreck()
 {
-  /* TOY APPROACH - Depth First Search - (CHANGE OR REPLACE) */
-  const std::vector<Location> &abysses = mothership.getAbysses();
-  for (int robot = 0; robot < mothership.getRobotCount(); ++robot)
+  for (int robot = 0; robot < robotCount; ++robot)
   {
-    bool hasAbyss = false;
-    int abyssSegment = 0;
-    for (const Location &abyss : abysses)
+    addToRanking(robot);
+  }
+
+  int active = -1;
+  while (true)
+  {
+    bool needSwitch = active == -1 || isDone(active);
+    if (!needSwitch && !ranking.empty())
     {
-      if (abyss.robot == robot)
+      needSwitch = ranking.rbegin()->first > computeScore(active) + STAY_BONUS;
+    }
+
+    if (needSwitch)
+    {
+      if (ranking.empty())
       {
-        hasAbyss = true;
-        abyssSegment = abyss.segment;
         break;
       }
-    }
-
-    int lastSegment = TETHER_LENGTH;
-    if (hasAbyss)
-    {
-      lastSegment = std::min(TETHER_LENGTH, abyssSegment - 1);
-    }
-
-    if (mothership.getRobotPosition(robot) >= lastSegment)
-    {
-      continue;
-    }
-    mothership.switchToRobot(robot);
-
-    while (mothership.getRobotPosition(robot) < lastSegment)
-    {
-      const int safeDistance = lastSegment - mothership.getRobotPosition(robot);
-      DriveResult result = mothership.driveActiveRobot(
-          std::min(MAX_SEGMENTS_PER_DRIVE, safeDistance));
-
-      if (result.reason == DriveStopReason::ShipwreckFound)
+      int previous = active;
+      active = ranking.rbegin()->second;
+      removeFromRanking(active);
+      mothership.switchToRobot(active);
+      if (previous != -1)
       {
-        return SearchResult{true, Location{robot, mothership.getRobotPosition(robot)}};
+        addToRanking(previous);
       }
+    }
 
-      if (result.reason == DriveStopReason::DebrisFound)
-      {
-        seafloorSurvey.recordDebris({robot, mothership.getRobotPosition(robot)});
-      }
+    int position = mothership.getRobotPosition(active);
+    int distance = std::min(MAX_SEGMENTS_PER_DRIVE, lastSegment[active] - position);
+    DriveResult result = mothership.driveActiveRobot(distance);
+    position = mothership.getRobotPosition(active);
+
+    if (result.reason == DriveStopReason::ShipwreckFound)
+    {
+      return SearchResult{true, Location{active, position}};
+    }
+
+    if (result.reason == DriveStopReason::DebrisFound)
+    {
+      seafloorSurvey.recordDebris(Location{active, position});
+      updateRanking((active + 1) % robotCount);
+      updateRanking((active + robotCount - 1) % robotCount);
     }
   }
 
